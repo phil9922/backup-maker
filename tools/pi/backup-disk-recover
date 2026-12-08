@@ -13,6 +13,16 @@
 # and not mounted at all. Never on slowness: unmounting a disk that is merely
 # busy would break the very backup being written.
 #
+# Sometimes the enclosure does not come back by itself: its controller hangs,
+# stays electrically connected, and answers every enumeration with error -71
+# for days. A driver rebind or the kernel's own port reset does not clear it,
+# because neither cuts the 5V. So when the disk has been gone for GRACE seconds
+# while still mounted (it dropped mid-use, it was not unplugged before boot),
+# this switches every USB hub's power off for 10 seconds with uhubctl and on
+# again. On a Pi 5 that is the only switch that reaches the port: the USB 2
+# and USB 3 halves of a socket share one supply. At most once per RETRY
+# seconds, so a disk that is genuinely gone is not cycled every minute.
+#
 # The repair is `e2fsck -p`, which makes only the fixes that are safe without a
 # person (journal replay, counts). Anything it will not fix, it reports with
 # exit code 4 or more, and then this stops and leaves the disk unmounted.
@@ -21,6 +31,10 @@
 set -u
 MOUNTPOINT=${MOUNTPOINT:-/mnt/backups}
 FSTAB=${FSTAB:-/etc/fstab}   # both overridable, for rehearsing on a scratch image
+UHUBCTL=${UHUBCTL:-uhubctl}   # likewise, so a rehearsal can stub the power switch
+STATE=${STATE:-/run/backup-disk-recover}
+GRACE=${GRACE:-120}   # the enclosure often re-appears by itself within a minute
+RETRY=${RETRY:-600}
 CHECK=0; [ "${1:-}" = "--check" ] && CHECK=1
 say() {
   logger -t backup-disk-recover "$*"
@@ -32,9 +46,36 @@ uuid=$(awk -v mp="$MOUNTPOINT" '$2 == mp && $1 ~ /^UUID=/ { sub(/^UUID=/, "", $1
 [ -n "$uuid" ] || { say "no UUID= line for $MOUNTPOINT in $FSTAB; doing nothing"; exit 1; }
 dev=$(blkid -U "$uuid" 2>/dev/null) || dev=""
 if [ -z "$dev" ]; then
-  [ $CHECK = 1 ] && echo "disk $uuid is not attached; nothing to do"
-  exit 0   # unplugged: the laptop reports that; nothing here can fix it
+  src=""
+  mountpoint -q "$MOUNTPOINT" && src=$(findmnt -no SOURCE "$MOUNTPOINT")
+  if [ -z "$src" ] || [ -b "$src" ]; then
+    # Not mounted (unplugged before boot), or mounted from a node that still
+    # exists: neither is the hung-enclosure signature.
+    rm -f "$STATE.gone-since"
+    [ $CHECK = 1 ] && echo "disk $uuid is not attached; nothing to do"
+    exit 0   # unplugged: the laptop reports that; nothing here can fix it
+  fi
+  now=$(date +%s)
+  [ -f "$STATE.gone-since" ] || { [ $CHECK = 1 ] || echo "$now" >"$STATE.gone-since"; }
+  since=$(cat "$STATE.gone-since" 2>/dev/null || echo "$now")
+  last=$(cat "$STATE.last-cycle" 2>/dev/null || echo 0)
+  if [ $((now - since)) -lt "$GRACE" ] || [ $((now - last)) -lt "$RETRY" ]; then
+    [ $CHECK = 1 ] && echo "disk $uuid dropped off the bus while mounted; waiting before a power cycle"
+    exit 0
+  fi
+  say "disk $uuid has been off the bus for $((now - since))s while $MOUNTPOINT was mounted from $src: power-cycling the USB ports"
+  [ $CHECK = 1 ] && exit 0
+  command -v "$UHUBCTL" >/dev/null 2>&1 || { say "uhubctl is not installed, so the enclosure cannot be power-cycled: sudo apt install uhubctl"; exit 1; }
+  echo "$now" >"$STATE.last-cycle"
+  hubs=$("$UHUBCTL" 2>/dev/null | sed -n 's/^Current status for hub \([^ ]*\) .*/\1/p')
+  [ -n "$hubs" ] || { say "uhubctl found no switchable hubs; cannot power-cycle"; exit 1; }
+  for h in $hubs; do "$UHUBCTL" -l "$h" -a off >/dev/null 2>&1; done
+  sleep 10
+  for h in $hubs; do "$UHUBCTL" -l "$h" -a on >/dev/null 2>&1; done
+  say "USB power restored; the next run remounts the disk if it came back"
+  exit 0
 fi
+rm -f "$STATE.gone-since"
 
 if mountpoint -q "$MOUNTPOINT"; then
   src=$(findmnt -no SOURCE "$MOUNTPOINT")

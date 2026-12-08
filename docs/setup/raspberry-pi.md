@@ -494,6 +494,15 @@ merely slow, because unmounting a busy disk would break the backup being
 written; and if `e2fsck -p` finds anything it will not fix, it stops and
 leaves the disk unmounted for you.
 
+Sometimes the enclosure does not come back by itself: its controller hangs
+while still plugged in, and the kernel log fills with `error -71` every few
+seconds for as long as you leave it. Only cutting its power clears that. So if
+the disk has been gone for two minutes **while it was mounted**, the script
+switches USB power off for ten seconds with `uhubctl` and on again (at most
+once every ten minutes). The next run remounts it. On a Pi 5 that switches
+every USB port at once, because the USB 2 and USB 3 halves of a socket share
+one supply. Install `uhubctl` for this part (`sudo apt install uhubctl`).
+
 ```sh
 sudo install -m 755 backup-disk-recover /usr/local/sbin/
 sudo install -m 644 backup-disk-recover.service backup-disk-recover.timer /etc/systemd/system/
