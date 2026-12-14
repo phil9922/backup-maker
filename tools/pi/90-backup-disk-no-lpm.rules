@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Keep USB disks awake: no USB 2 link power management, no autosuspend.
+#
+# USB-to-SATA/NVMe bridges (the Realtek RTL9210 above all) can hang when the
+# link comes back from a low-power state: the kernel's next reset gets no
+# answer, the disk drops off the bus mid-write, and the backup share goes dead
+# until backup-disk-recover brings it back. A backup disk gains nothing from
+# saving those milliwatts. Applies to every USB mass-storage device as it
+# appears; harmless on one that does not support LPM.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="08", \
+  RUN+="/bin/sh -c 'd=/sys%p/..; echo on > $d/power/control; [ -w $d/power/usb2_hardware_lpm ] && echo 0 > $d/power/usb2_hardware_lpm; true'"

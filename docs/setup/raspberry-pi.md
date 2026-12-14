@@ -514,7 +514,18 @@ sudo backup-disk-recover --check     # "healthy: /mnt/backups is mounted from /d
 It reads the UUID from your `/etc/fstab` line for `/mnt/backups`, so there is
 nothing to edit. What it did is in `journalctl -t backup-disk-recover`.
 
-This repairs the symptom. If it happens more than once, look at the cause:
+This repairs the symptom. To make the drops rarer, stop the kernel putting the
+USB link to sleep between writes. USB-to-NVMe bridges (the Realtek RTL9210
+especially) can hang coming back from that low-power state:
+
+```sh
+sudo install -m 644 90-backup-disk-no-lpm.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+sudo udevadm trigger --action=add --subsystem-match=usb
+cat /sys/bus/usb/devices/*/power/usb2_hardware_lpm   # "disabled" for the disk
+```
+
+If it still happens more than once, look at the cause:
 `lsusb -t` should show the enclosure at **5000M**. **480M** means a USB 2 port
 (the black ones) or a USB 2 cable — and the disk that dropped while this guide
 was being written was running at 480M.
